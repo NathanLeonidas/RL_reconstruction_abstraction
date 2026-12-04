@@ -255,10 +255,17 @@ def add_distractors(env, config, index):
     return env
   if dcfg.k < 1:
     raise ValueError(f'distractors.type={dcfg.type} requires distractors.k > 0')
-  from embodied.envs.distractors import Distractors
-  return Distractors(
-      env, dcfg.type, dcfg.k, config.seed, index,
-      period_min=dcfg.period_min, period_max=dcfg.period_max)
+  from embodied.envs import distractors
+  periods = dict(period_min=dcfg.period_min, period_max=dcfg.period_max)
+  if dcfg.target == 'vector':  # k extra numbers under the key 'distractors'
+    return distractors.Distractors(
+        env, dcfg.type, dcfg.k, config.seed, index, **periods)
+  if dcfg.target == 'image':  # k patches drawn on the image itself
+    return distractors.PixelDistractors(
+        env, dcfg.type, dcfg.k, config.seed, index,
+        patch=dcfg.patch, amplitude=dcfg.amplitude, **periods)
+  raise ValueError(
+      f'distractors.target must be vector or image, not {dcfg.target!r}')
 
 
 def wrap_env(env, config):
