@@ -19,12 +19,13 @@ _spec.loader.exec_module(run_experiment)
 def test_command_contains_our_settings(tmp_path):
   args = run_experiment.parse_args([
       '--w', '0.5', '--distractors', 'random', '--k', '64', '--seed', '3',
-      '--profile', 'gpu', '--device', 'cuda'])
+      '--device', 'cuda'])
   command = ' '.join(run_experiment.build_command(args, tmp_path))
-  assert run_experiment.run_name(args) == 'w0.5_random_k64_s3_gpu'
-  for flag in ['--agent.loss_scales.rec 0.5', '--distractors.type random',
-               '--distractors.k 64', '--seed 3', '--run.train_ratio 1024',
-               '--script train']:
+  assert run_experiment.run_name(args) == 'w0.5_random_k64_s3'
+  for flag in ['--configs dmc_vision', '--agent.loss_scales.rec 0.5',
+               '--distractors.type random', '--distractors.k 64',
+               '--distractors.target image', '--seed 3', '--run.steps 100000',
+               '--run.train_ratio 64', '--script train']:
     assert flag in command
   assert '--jax.platform cpu' not in command
 
@@ -32,6 +33,7 @@ def test_command_contains_our_settings(tmp_path):
 @pytest.mark.parametrize('flags', [
     ['--distractors', 'random', '--k', '0'],
     ['--distractors', 'none', '--k', '5'],
+    ['--distractors', 'random', '--k', '65'],  # only 64 patches fit
 ])
 def test_rejects_inconsistent_k(flags):
   with pytest.raises(SystemExit):
@@ -52,8 +54,9 @@ def test_export_results(tmp_path):
       'step,rew', '500,2.0']
 
 
-def test_profiles_get_different_folders():
-  # A smoke test must not share its folder (and checkpoint) with a gpu run.
-  smoke = run_experiment.parse_args(['--profile', 'smoke'])
-  gpu = run_experiment.parse_args(['--profile', 'gpu'])
-  assert run_experiment.run_name(smoke) != run_experiment.run_name(gpu)
+def test_short_tests_get_their_own_folder():
+  # A short test must not share its folder (and checkpoint) with a real run.
+  real = run_experiment.parse_args([])
+  test = run_experiment.parse_args(['--steps', '1000'])
+  assert run_experiment.run_name(real) == 'w1_none_k0_s0'
+  assert run_experiment.run_name(test) == 'w1_none_k0_s0_steps1000'

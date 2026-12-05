@@ -1,4 +1,4 @@
-"""Run ONE RUN of DreamerV3 experiment on Cartpole Swingup, with simple options.
+"""Run ONE DreamerV3 experiment on Cartpole Swingup from images, with simple options.
 
 Why this file exists
 --------------------
@@ -8,38 +8,41 @@ Typing them by hand for every run is slow and easy to get wrong, and every
 team member must use exactly the same settings for the results to be
 comparable. This script is a thin wrapper around dreamerv3/main.py:
 
-  - you give it only what our experiments change (w, distractors, k, seed)
-    and a "profile" for the training budget;
-  - it builds the full DreamerV3 command, with the right settings for your
-    machine (Mac or Colab), and runs it;
+  - you give it only what our experiments change (w, distractors, k, seed);
+  - everything else is ONE fixed setting (SETTINGS below), the same for every
+    run, so that the learning curves (sample efficiency) can be compared;
+  - it builds the full DreamerV3 command, with the right device and
+    rendering for your machine (Mac or Colab), and runs it;
   - when the run ends, it writes small, easy-to-read files for the analysis
     (scores.csv, losses.csv, summary.json).
 
-It does not change DreamerV3 itself.
+As asked by our supervisor, the agent sees images (`dmc_vision`) and the
+distractors are drawn on the image (`--distractors.target image`, see
+embodied/envs/distractors.py). It does not change DreamerV3 itself.
 
-Usage (from the repository root)
---------------------------------
-  # 30-second check that everything works. NOT a real experiment.
-  python scripts/run_experiment.py --profile smoke --distractors random --k 20
+Usage (from the repository root, or with `!` in a Colab cell)
+-------------------------------------------------------------
+  # A real run
+  python scripts/run_experiment.py --w 0.5 --distractors random --k 16 --seed 3
 
-  # A short real run on a laptop CPU (about 20 minutes, too short to learn)
-  python scripts/run_experiment.py --profile laptop --w 0.5 --distractors random --k 20
-
-  # The official DreamerV3 training budget (needs a GPU, e.g. Colab)
-  python scripts/run_experiment.py --profile gpu --w 0.5 --distractors random --k 64 --seed 3
+  # A short test that everything works (NOT a result: too few steps)
+  python scripts/run_experiment.py --distractors random --steps 1000
 
   # Show the DreamerV3 command without running it
   python scripts/run_experiment.py --w 0.1 --dry-run
 
+  # From Python or a notebook cell, the output is shown in the cell:
+  run_experiment.main(['--w', '0.5', '--distractors', 'random'])
+
 Running the same command again resumes the run from its last checkpoint.
 
-What you get, in runs/<run name>/ (e.g. runs/w0.5_random_k64_s3_gpu/)
-------------------------------------------------------------------
+What you get, in runs/<run name>/ (e.g. runs/w0.5_random_k16_s3/)
+-----------------------------------------------------------------
   config.yaml, metrics.jsonl, scores.jsonl, ckpt/   written by DreamerV3
+  scope/         videos: real images, reconstructions, imagined rollouts
   scores.csv     one row per finished episode: step, score
-  losses.csv     the loss terms during training: reconstruction of each
-                 observation key (position, velocity, distractors), reward,
-                 continue, KL (dyn, rep)...
+  losses.csv     the loss terms during training: image reconstruction,
+                 reward, continue, KL (dyn, rep)...
   summary.json   the settings, the final score and the run duration
 """
 
@@ -55,30 +58,21 @@ import time
 REPO = pathlib.Path(__file__).resolve().parents[1] # get to the repository root
 TASK = 'dmc_cartpole_swingup'
 
-# Training budgets. Only these settings differ between profiles; everything
-# else is the official DreamerV3 `dmc_proprio` config (dreamerv3/configs.yaml).
+# The ONE setting used by every run: only w, the distractors and the seed
+# change between runs, so that the curves are comparable. These values are the
+# ones of the team notebook (local_runs/collab.ipynb). Everything else is the
+# official DreamerV3 `dmc_vision` config (dreamerv3/configs.yaml).
 #   steps        number of environment steps (the x-axis of our curves)
 #   train_ratio  replayed steps trained on per environment step. This is what
-#                makes DreamerV3 slow: 1024 is the official value.
+#                makes DreamerV3 slow.
 #   envs         environments that collect data in parallel
+#   batch_size, batch_length   training batch: 4 sequences of 32 steps
 #   log_every    seconds between two writes of the training metrics (losses)
-
-# Using profiles, everyone will use the same training budget. Please copy it 
-PROFILES = {
-    # Only checks that the code runs end to end (about 30 s on a laptop).
-    'smoke': dict(steps=2_000, train_ratio=8, envs=1, log_every=5,
-                  batch_size=4, batch_length=32),
-    # \------------\
-    # A real training loop on a laptop CPU (about 20 min on a Mac M4 Pro).
-    # Too small a budget to learn Cartpole Swingup: on 2026-11-23, w = 1
-    # without distractors ended at a score of 25 (random level). Use it to
-    # look at the losses and the pipeline, not for results.
-    'laptop': dict(steps=50_000, train_ratio=64, envs=4, log_every=30),
-    # \------------\
-    # Official DreamerV3 training budget for DMC proprio. Needs a GPU: on a
-    # laptop CPU it runs at about 3 environment steps per second.
-    'gpu': dict(steps=100_000, train_ratio=1024, envs=16, log_every=60),
-}
+#   patch        side (pixels) of a distractor patch: a 64x64 image has
+#                (64 / 8)^2 = 64 cells, so k goes from 1 to 64
+SETTINGS = dict(
+    steps=100_000, train_ratio=64, envs=1, batch_size=4, batch_length=32,
+    log_every=10, patch=8)
 
 DISTRACTOR_TYPES = ('none', 'random', 'predictable', 'constant')
 
@@ -88,7 +82,7 @@ def parse_args(argv=None):
   Read the different settings to try from the command line.
   choices define the allowed values for each argument. 
   default defines the default value if the argument is not provided.
-  :return: the parsed arguments as a Namespace object. -> args.w ; args.distractors ; args.k ; args.seed ; args.profile ; args.steps ; args.device ; args.outdir ; args.dry_run
+  :return: the parsed arguments as a Namespace object. -> args.w ; args.distractors ; args.k ; args.seed ; args.steps ; args.device ; args.outdir ; args.dry_run
   """
   parser = argparse.ArgumentParser(
       description='Run one DreamerV3 experiment on Cartpole Swingup.')
@@ -97,12 +91,11 @@ def parse_args(argv=None):
   parser.add_argument('--distractors', choices=DISTRACTOR_TYPES,
                       default='none', help='type of distractors')
   parser.add_argument('--k', type=int, default=None,
-                      help='number of distractors (0 if --distractors none)')
+                      help='number of distractor patches, 1 to 64 '
+                           '(0 if --distractors none, 16 by default otherwise)')
   parser.add_argument('--seed', type=int, default=0)
-  parser.add_argument('--profile', choices=sorted(PROFILES), default='laptop',
-                      help='training budget (see PROFILES in this file)')
-  parser.add_argument('--steps', type=int, default=None,
-                      help='override the number of steps of the profile')
+  parser.add_argument('--steps', type=int, default=SETTINGS['steps'],
+                      help='number of steps; change it only for quick tests')
   parser.add_argument('--device', choices=('auto', 'cpu', 'cuda'),
                       default='auto',
                       help='auto = cpu on macOS, cuda (GPU) elsewhere')
@@ -114,53 +107,59 @@ def parse_args(argv=None):
 
   # k defaults to 0 without distractors, and must be > 0 with them.
   if args.k is None:
-    args.k = 0 if args.distractors == 'none' else 20
+    args.k = 0 if args.distractors == 'none' else 16
   if (args.distractors == 'none') != (args.k == 0):
     parser.error('use --k 0 with --distractors none, and --k > 0 otherwise')
+  cells = (64 // SETTINGS['patch']) ** 2  # patches that fit in a 64x64 image
+  if args.k > cells:
+    parser.error(f'--k {args.k}: at most {cells} patches fit in the image')
   return args
 
 
 def run_name(args):
-  """Folder name of a run, e.g. w0.5_random_k64_s3_gpu.
-  Build the name from the arguments, so that the same settings always produce the same folder name.
-  The profile is part of the name: otherwise a smoke test and a gpu run with
-  the same settings would share a folder, and the gpu run would resume the
-  smoke checkpoint (and run_grid.py would skip it as already finished).
+  """Folder name of a run, e.g. w0.5_random_k16_s3.
+  Built from the arguments, so that the same settings always produce the same
+  folder name. A test with fewer steps gets a suffix (e.g. _steps1000):
+  otherwise it would share the folder of the real run, which would then resume
+  the test checkpoint instead of starting from scratch.
   """
-  return f'w{args.w:g}_{args.distractors}_k{args.k}_s{args.seed}_{args.profile}'
+  name = f'w{args.w:g}_{args.distractors}_k{args.k}_s{args.seed}'
+  if args.steps != SETTINGS['steps']:
+    name += f'_steps{args.steps}'
+  return name
 
 
 def build_command(args, logdir):
   """The full dreamerv3/main.py command for these settings, as a list."""
-  budget = dict(PROFILES[args.profile])
-  if args.steps is not None:
-    budget['steps'] = args.steps
   device = args.device
   if device == 'auto':
     device = 'cpu' if sys.platform == 'darwin' else 'cuda' #darwin for macoS
 
   command = [
-      sys.executable, str(REPO / 'dreamerv3' / 'main.py'), # Python interpreter and DreamerV3 main.py
-      '--configs', 'dmc_proprio',     # official config, state observations
+      sys.executable, '-u',  # Python interpreter; -u = print lines immediately
+      str(REPO / 'dreamerv3' / 'main.py'),  # DreamerV3 main.py
+      '--configs', 'dmc_vision',      # official config, image observations
       '--task', TASK,
       '--script', 'train',            # see the note below
       '--agent.loss_scales.rec', str(args.w),
       '--distractors.type', args.distractors,
       '--distractors.k', str(args.k),
+      '--distractors.target', 'image',     # drawn on the image
+      '--distractors.patch', str(SETTINGS['patch']),
       '--seed', str(args.seed),
-      '--run.steps', str(budget['steps']),
-      '--run.train_ratio', str(budget['train_ratio']),
-      '--run.envs', str(budget['envs']),
-      '--run.log_every', str(budget['log_every']),
-      '--logger.outputs', 'jsonl',    # only the metrics files we read
+      '--run.steps', str(args.steps),
+      '--run.train_ratio', str(SETTINGS['train_ratio']),
+      '--run.envs', str(SETTINGS['envs']),
+      '--batch_size', str(SETTINGS['batch_size']),
+      '--batch_length', str(SETTINGS['batch_length']),
+      '--run.log_every', str(SETTINGS['log_every']),
+      '--jax.compute_dtype', 'float32',  # as in the team notebook
+      '--logger.outputs', 'jsonl', 'scope',  # metrics + videos
       '--logdir', str(logdir),
   ]
   # Note: we use the `train` script rather than `train_eval` because
   # `train_eval` logs evaluation episodes under the same name as training
   # episodes (`episode/score`), so the two cannot be told apart afterwards.
-  if 'batch_size' in budget:
-    command += ['--batch_size', str(budget['batch_size']),
-                '--batch_length', str(budget['batch_length'])]
   if device == 'cpu':
     command += ['--jax.platform', 'cpu', '--jax.prealloc', 'False']
   return command
@@ -243,13 +242,32 @@ def export_results(logdir, args, duration_min, returncode):
   summary = dict(
       run=run_name(args), task=TASK, w=args.w,
       distractors=args.distractors, k=args.k, seed=args.seed,
-      profile=args.profile, steps=scores[-1][0] if scores else 0,
+      steps=scores[-1][0] if scores else 0,
       episodes=len(scores),
       final_score=sum(last) / len(last) if last else None,
       duration_min=round(duration_min, 1),
       finished=returncode == 0)
   (logdir / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
   return summary
+
+
+def stream(command):
+  """Runs the command and prints its output line by line.
+
+  We print each line from Python instead of letting DreamerV3 write to the
+  terminal directly: in Jupyter or Colab, the output of a subprocess that
+  writes directly to the terminal does not appear in the cell, while Python
+  prints do. Returns the exit code (0 = success).
+  """
+  process = subprocess.Popen(
+      command, env=rendering_env(), cwd=REPO, text=True, bufsize=1,
+      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)  # errors too
+  try:
+    for line in process.stdout:
+      print(line, end='', flush=True)
+  except KeyboardInterrupt:  # stop button of the notebook, or Ctrl+C
+    process.terminate()      # the last checkpoint lets the run resume
+  return process.wait()
 
 
 def main(argv=None):
@@ -262,7 +280,7 @@ def main(argv=None):
     return 0
 
   start = time.time()
-  returncode = subprocess.run(command, env=rendering_env(), cwd=REPO).returncode # Handle possible errors in the DreamerV3 run. If the run crashes, the returncode will be non-zero.
+  returncode = stream(command)  # Non-zero if the DreamerV3 run crashes.
   summary = export_results(logdir, args, (time.time() - start) / 60,
                            returncode)
   print(json.dumps(summary, indent=2))
