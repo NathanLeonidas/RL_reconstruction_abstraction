@@ -39,10 +39,28 @@ Our primary environment will be **Cartpole Swingup** from the [DeepMind Control 
 | Distractor type | `--distractors.type` | `none` (`random`, `predictable`, `constant`) |
 | Number of distractors `k` | `--distractors.k` | `0` |
 | Sinusoid periods (predictable) | `--distractors.period_min/max` | `10` / `100` steps |
+| Where they appear | `--distractors.target` | `vector` (`image`) |
+| Patch side in pixels (image) | `--distractors.patch` | `8` |
+| Brightness change per unit (image) | `--distractors.amplitude` | `50.0` |
 
-The distractors are a separate observation key, so their reconstruction loss
-is logged on its own as `train/loss/distractors`. They are seeded by `--seed`.
-See [embodied/envs/distractors.py](embodied/envs/distractors.py) for the exact
+With `target: vector`, the distractors are a separate observation key, so
+their reconstruction loss is logged on its own as `train/loss/distractors`.
+
+With `target: image` (needs an image config, e.g. `--configs dmc_vision`), the
+same k values are drawn on the image as k square patches at fixed random
+places: patch i gets brighter or darker by `amplitude * value_i`. The patches
+are added to the image rather than covering it, so the cart and the pole stay
+visible and the task is unchanged. They are part of `train/loss/image`.
+With the default `patch: 8`, a 64x64 image has 64 cells, so `k` goes from 1
+to 64 (64 = the whole image).
+
+```
+python dreamerv3/main.py --configs dmc_vision --task dmc_cartpole_swingup \
+    --distractors.type random --distractors.k 16 --distractors.target image ...
+```
+
+The distractors are seeded by `--seed`. See
+[embodied/envs/distractors.py](embodied/envs/distractors.py) for the exact
 definitions and seeding.
 
 ## Running experiments
@@ -128,7 +146,7 @@ python scripts/run_grid.py --seeds 0-1 --profile gpu \
 
 ## Tests
 
-Unit tests of the distractor wrapper and of the run scripts (need only
+Unit tests of the distractor wrappers and of the run script (need only
 `numpy`, `elements`, `pytest`):
 
 ```
